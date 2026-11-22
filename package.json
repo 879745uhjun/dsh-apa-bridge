@@ -1,6 +1,6 @@
 {
   "name": "dsh-apa-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "File-backed bridge between DSH and a second local agent runtime: shares the plugin inventory and forwards messages in both directions",
   "type": "module",
   "main": "index.js",

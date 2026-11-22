@@ -8,12 +8,13 @@ DSH 与另一个本地智能体运行时（Apa OS）之间的**文件桥**：共
 
 | 文件 | 方向 | 说明 |
 |---|---|---|
-| `state.json` | DSH → Apa | 插件清单（名称/版本/目录/状态/备注） |
+| `state.json` | DSH → Apa | 插件清单（名称/版本/目录/状态/备注/是否已推送） |
 | `to-apa.jsonl` | DSH → Apa | 追加写的消息 |
 | `to-dsh.jsonl` | Apa → DSH | Apa 追加写的消息，DSH 读取 |
-| `progress.json` | DSH | 每个插件的状态与备注 |
-| `presence.json` | 双向 | 心跳 |
-| `ack.json` | DSH | 已投递的消息 id |
+| `progress.json` | DSH | 每个插件的状态与备注（**读-改-写**，保留 `apa-*` 键） |
+| `presence.dsh.json` | DSH | DSH 心跳（与 Apa 的 `presence.apa.json` 分开，互不覆盖） |
+| `presence.apa.json` | Apa | Apa 心跳，DSH 只读 |
+| `ack.json` | DSH | 已投递的消息 id，**只增不减** |
 
 清单来源是 `DSH_PLUGIN_ROOT`（默认 `D:/Deepseek work/workplace`）下所有 `dsh-*/package.json`。
 

@@ -138,6 +138,7 @@ export function applyProgress(progress, patch, now = Date.now()) {
   next[name] = {
     status,
     note: typeof patch.note === 'string' ? patch.note.slice(0, 500) : '',
+    pushed: patch.pushed === true,
     at: toTimestamp(now),
   }
   return next
@@ -155,6 +156,7 @@ export function composeState({ inventory, progress, now = Date.now() }) {
         ...plugin,
         status: entry?.status ?? 'unknown',
         note: entry?.note ?? '',
+        pushed: entry?.pushed === true,
         statusAt: entry?.at ?? 0,
       }
     }),
@@ -220,7 +222,8 @@ export function apply(ctx) {
     toApa: join(dir, 'to-apa.jsonl'),
     toDsh: join(dir, 'to-dsh.jsonl'),
     ack: join(dir, 'ack.json'),
-    presence: join(dir, 'presence.json'),
+    presenceDsh: join(dir, 'presence.dsh.json'),
+    presenceApa: join(dir, 'presence.apa.json'),
   }
 
   function snapshot() {
@@ -244,7 +247,7 @@ export function apply(ctx) {
   }
 
   async function writePresence() {
-    await writeFile(paths.presence, JSON.stringify({ from: 'dsh', at: Date.now(), capabilities: ['plugins', 'sessions', 'messages'] }, null, 2) + '\n', 'utf8')
+    await writeFile(paths.presenceDsh, JSON.stringify({ from: 'dsh', at: Date.now(), version: 1, capabilities: ['plugins', 'sessions', 'messages'] }, null, 2) + '\n', 'utf8')
   }
 
   function createHandler(route) {
@@ -269,7 +272,13 @@ export function apply(ctx) {
             sendJson(response, 405, { ok: false, error: 'method not allowed' }, { allow: 'GET' })
             return
           }
-          sendJson(response, 200, { ok: true, presence: readJson(paths.presence) ?? {} })
+          sendJson(response, 200, {
+            ok: true,
+            presence: {
+              dsh: readJson(paths.presenceDsh) ?? {},
+              apa: readJson(paths.presenceApa) ?? {},
+            },
+          })
           return
         }
         if (method !== 'POST') {
@@ -300,7 +309,10 @@ export function apply(ctx) {
           const current = readJson(paths.ack)
           const all = new Set(Array.isArray(current?.ids) ? current.ids : [])
           for (const id of ids) all.add(id)
-          await writeFile(paths.ack, JSON.stringify({ ids: [...all].slice(-2000) }, null, 2) + '\n', 'utf8')
+          // Append-only on purpose: the peer uses this file to prove delivery, so
+          // dropping old ids would look like "never read". The file stays small
+          // because ids are short and only grow with real messages.
+          await writeFile(paths.ack, JSON.stringify({ ids: [...all] }, null, 2) + '\n', 'utf8')
           sendJson(response, 200, { ok: true, acked: all.size })
           return
         }

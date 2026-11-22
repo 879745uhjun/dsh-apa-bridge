@@ -81,6 +81,18 @@ test('progress rejects unknown status and empty names', () => {
   assert.equal(applyProgress({}, { name: 'dsh-alpha', status: 'nonsense' }, 7)['dsh-alpha'].status, 'wip')
 })
 
+test('progress carries the pushed flag into the state document', () => {
+  const progress = applyProgress({}, { name: 'dsh-alpha', status: 'done', pushed: true }, 10)
+  assert.equal(progress['dsh-alpha'].pushed, true)
+  const state = composeState({
+    inventory: [{ name: 'dsh-alpha', dir: 'dsh-alpha', version: '1.0.0', updatedAt: 1 }],
+    progress,
+    now: 20,
+  })
+  assert.equal(state.plugins[0].pushed, true)
+  assert.equal(applyProgress({}, { name: 'dsh-beta' }, 1)['dsh-beta'].pushed, false)
+})
+
 test('state merges inventory with progress and defaults to unknown', () => {
   const inventory = [
     { name: 'dsh-alpha', dir: 'dsh-alpha', version: '1.2.3', updatedAt: 100 },
