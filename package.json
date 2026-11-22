@@ -1,0 +1,36 @@
+{
+  "name": "dsh-apa-bridge",
+  "version": "0.1.0",
+  "description": "File-backed bridge between DSH and a second local agent runtime: shares the plugin inventory and forwards messages in both directions",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "bridge",
+    "apa"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.3.0"
+  },
+  "license": "MIT",
+  "author": "879745uhjun",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "pretest": "node scripts/check-syntax.mjs",
+    "test": "node --test \"test/**/*.test.mjs\""
+  }
+}
