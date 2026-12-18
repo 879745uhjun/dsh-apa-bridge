@@ -17,6 +17,10 @@
  *   POST /apa-bridge/progress          {name, status, note?}
  *   POST /apa-bridge/ack               {ids:[...]}
  *   GET  /apa-bridge/presence
+ *   POST /apa-bridge/wake              {sessionId?, text?, mode?, dryRun?}
+ *     Deliver unread Apa -> DSH messages to a session WITHOUT the user typing:
+ *     calls the Host sessionController.prompt() queue admission, then acks.
+ *     Enabled by default; set DSH_APA_BRIDGE_WAKE=0 to disable. dryRun=true only reports.
  *
  * @module dsh-apa-bridge
  */
@@ -35,6 +39,146 @@ const ROUTES = {
   progress: ROUTE_PREFIX + '/progress',
   ack: ROUTE_PREFIX + '/ack',
   presence: ROUTE_PREFIX + '/presence',
+  wake: ROUTE_PREFIX + '/wake',
+}
+
+/** Default lead session the wake route delivers to (overridable per call). */
+export const DEFAULT_LEAD_SESSION_ID = 'session-c2337ae9-d463-4f06-83fd-948c32ad88a1'
+
+/** Wake delivery is ON by default; set DSH_APA_BRIDGE_WAKE=0 to disable explicitly. */
+export function wakeEnabled(env = process.env) {
+  return env.DSH_APA_BRIDGE_WAKE !== '0'
+}
+
+/**
+ * Compose the single prompt text delivered to the target session.
+ * Prefixed so the receiving agent knows it arrived via the Apa bridge and
+ * where the full record lives, instead of looking like a typed user prompt.
+ */
+export function composeWakeText(messages) {
+  const lines = (messages ?? []).map(
+    (m) => `- [${m.id}] (${m.kind ?? 'message'}) ${String(m.text ?? '').trim()}`,
+  )
+  return [
+    '[Apa bridge 自动投递] 有新的 Apa 消息到达，请按协同约定接续工作，不要等用户再发消息：',
+    ...lines,
+    '（完整原文见 ~/.dsh/apa-bridge/to-dsh.jsonl；规则见 SKILL.md）',
+  ].join('\n')
+}
+
+/**
+ * Resolve the Host sessionController prompt admission, if this composition
+ * exposes it. Returns null when unavailable so the caller can report it
+ * instead of throwing (the bridge must never crash the host).
+ */
+export function resolveSessionPrompt(ctx) {
+  try {
+    const controller = typeof ctx?.get === 'function' ? ctx.get('sessionController') : undefined
+    return typeof controller?.prompt === 'function' ? controller : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Deliver already-collected unread messages to one session through the Host
+ * prompt admission (queue mode: never interrupts a running turn).
+ * `promptFn(sessionId, text, mode)` is injected so this stays unit-testable.
+ * Returns { delivered: [ids], text } — callers ack only on success.
+ */
+export async function deliverWake({ messages, sessionId, promptFn, mode = 'queue' }) {
+  const list = Array.isArray(messages) ? messages : []
+  if (list.length === 0) return { delivered: [], text: '' }
+  const text = composeWakeText(list)
+  const outcome = await promptFn(sessionId, text, mode)
+  const accepted = outcome?.accepted === true || outcome?.ok === true || outcome === true
+  return { delivered: accepted ? list.map((m) => m.id) : [], text }
+}
+
+/**
+ * Call the Host sessionController facade prompt admission.
+ * The facade signature is prompt(request, signal): it calls
+ * signal.throwIfAborted() first and builds the durable message source
+ * ({ kind: 'user', rpcId: request.requestId }) itself, so callers must pass
+ * a real AbortSignal — a plain source object as second argument throws.
+ */
+export function callSessionPrompt(controller, request) {
+  return controller.prompt(request, new AbortController().signal)
+}
+
+/** Normalize a session id for comparison: trim, lowercase, drop the DSH `session-` prefix. */
+export function normalizeSessionId(id) {
+  if (typeof id !== 'string') return ''
+  const trimmed = id.trim().toLowerCase()
+  return trimmed.startsWith('session-') ? trimmed.slice('session-'.length) : trimmed
+}
+
+function firstString(values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  }
+  return null
+}
+
+/** Find the routes.json pair for a message route key (route id or project name). */
+export function pairForRouteKey(pairs, routeKey) {
+  if (!routeKey) return null
+  const key = String(routeKey).trim().toLowerCase()
+  return (pairs ?? []).find((p) =>
+    [p?.id, p?.project].some((v) => typeof v === 'string' && v.trim().toLowerCase() === key),
+  ) ?? null
+}
+
+/** Project/route key a message belongs to, when it carries one. */
+export function messageRouteKey(message) {
+  return firstString([
+    message?.routeId,
+    message?.ref?.routeId,
+    typeof message?.ref?.route === 'string' ? message.ref.route : null,
+    message?.ref?.project,
+  ])
+}
+
+/**
+ * Which DSH session a to-dsh message is addressed to (null = unaddressed).
+ * Explicit fields win; then the routes.json pair for its route/project;
+ * then the pair whose apaSession the message references.
+ */
+export function targetDshSession(message, pairs = []) {
+  const explicit = firstString([
+    message?.to?.dshSession,
+    message?.dshSession,
+    message?.route?.dshSession,
+    message?.ref?.dshSession,
+    message?.ref?.session,
+    message?.ref?.targetSession,
+  ])
+  if (explicit) return explicit
+  const pair = pairForRouteKey(pairs, messageRouteKey(message))
+  if (pair?.dshSession) return pair.dshSession
+  const apaRef = firstString([message?.ref?.apaSession, message?.apaSession])
+  if (apaRef) {
+    const byApa = (pairs ?? []).find(
+      (p) => normalizeSessionId(p?.apaSession) === normalizeSessionId(apaRef),
+    )
+    if (byApa?.dshSession) return byApa.dshSession
+  }
+  return null
+}
+
+/**
+ * Messages a wake delivery to `sessionId` may include: explicitly addressed
+ * to it, or unaddressed legacy messages when it is the default lead session.
+ * Messages addressed to other sessions stay unread for their own wake call.
+ */
+export function filterForSession(messages, sessionId, pairs = [], defaultSessionId = DEFAULT_LEAD_SESSION_ID) {
+  const wanted = normalizeSessionId(sessionId)
+  const isDefault = wanted === normalizeSessionId(defaultSessionId)
+  return (messages ?? []).filter((message) => {
+    const target = targetDshSession(message, pairs)
+    if (target) return normalizeSessionId(target) === wanted
+    return isDefault
+  })
 }
 
 const MAX_BODY_BYTES = 64 * 1024
@@ -222,6 +366,7 @@ export function apply(ctx) {
     toApa: join(dir, 'to-apa.jsonl'),
     toDsh: join(dir, 'to-dsh.jsonl'),
     ack: join(dir, 'ack.json'),
+    routes: join(dir, 'routes.json'),
     presenceDsh: join(dir, 'presence.dsh.json'),
     presenceApa: join(dir, 'presence.apa.json'),
   }
@@ -316,6 +461,97 @@ export function apply(ctx) {
           sendJson(response, 200, { ok: true, acked: all.size })
           return
         }
+        if (route === ROUTES.wake) {
+          if (!wakeEnabled()) {
+            sendJson(response, 403, {
+              ok: false,
+              error: 'wake is disabled (set DSH_APA_BRIDGE_WAKE=0 was detected; unset it or set DSH_APA_BRIDGE_WAKE=1 to enable)',
+            })
+            return
+          }
+          const sessionId =
+            typeof body.sessionId === 'string' && body.sessionId.trim() !== ''
+              ? body.sessionId.trim()
+              : DEFAULT_LEAD_SESSION_ID
+          const mode = body.mode === 'steer' ? 'steer' : 'queue'
+          const controller = resolveSessionPrompt(ctx)
+          if (controller === null) {
+            sendJson(response, 503, {
+              ok: false,
+              error: 'sessionController.prompt is not available in this composition',
+            })
+            return
+          }
+          const { messages, cursor } = snapshot()
+          const routesDoc = readJson(paths.routes)
+          const pairs = Array.isArray(routesDoc?.pairs) ? routesDoc.pairs : []
+          const inline = typeof body.text === 'string' && body.text.trim() !== ''
+          const pending = inline
+            ? [{ id: 'wake-inline', kind: 'message', text: body.text }]
+            : filterForSession(messages, sessionId, pairs, DEFAULT_LEAD_SESSION_ID)
+          const skipped = inline ? 0 : messages.length - pending.length
+          if (pending.length === 0) {
+            sendJson(response, 200, { ok: true, sessionId, delivered: [], cursor, skipped })
+            return
+          }
+          if (body.dryRun === true) {
+            sendJson(response, 200, {
+              ok: true,
+              dryRun: true,
+              sessionId,
+              wouldDeliver: pending.map((m) => m.id),
+              skipped,
+              text: composeWakeText(pending),
+            })
+            return
+          }
+          const { randomUUID: uuid } = await import('node:crypto')
+          let outcome
+          try {
+            outcome = await deliverWake({
+              messages: pending,
+              sessionId,
+              mode,
+              promptFn: (id, text, m) =>
+                callSessionPrompt(controller, {
+                  sessionId: id,
+                  mode: m,
+                  requestId: uuid(),
+                  content: [{ type: 'text', text }],
+                }),
+            })
+          } catch (error) {
+            sendJson(response, 502, {
+              ok: false,
+              error: 'session prompt failed',
+              detail: String(error?.code ?? error?.message ?? error),
+              sessionId,
+            })
+            return
+          }
+          if (outcome.delivered.length === 0) {
+            sendJson(response, 502, {
+              ok: false,
+              error: 'session prompt was not accepted',
+              sessionId,
+            })
+            return
+          }
+          // Ack only what was actually delivered: a failed wake stays unread
+          // so the next call (or the user typing) still sees it.
+          const current = readJson(paths.ack)
+          const all = new Set(Array.isArray(current?.ids) ? current.ids : [])
+          for (const id of outcome.delivered) all.add(id)
+          await writeFile(paths.ack, JSON.stringify({ ids: [...all] }, null, 2) + '\n', 'utf8')
+          sendJson(response, 200, {
+            ok: true,
+            sessionId,
+            mode,
+            delivered: outcome.delivered,
+            acked: all.size,
+          })
+          return
+        }
         sendJson(response, 404, { ok: false, error: 'unknown route' })
       } catch (error) {
         log('request failed', error)
@@ -326,7 +562,7 @@ export function apply(ctx) {
 
   ctx.inject(['webServer'], (scope) => {
     for (const route of Object.values(ROUTES)) {
-      scope.effect(() => scope.webServer.register({ kind: 'exact', path: route, handler: createHandler(route) }), 'apa-bridge: ' + route)
+      scope.effect(() => scope.webServer.register({ kind: 'exact', auth: 'anonymous', path: route, handler: createHandler(route) }), 'apa-bridge: ' + route)
     }
   })
 

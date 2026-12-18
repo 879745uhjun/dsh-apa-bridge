@@ -27,6 +27,7 @@ DSH 与另一个本地智能体运行时（Apa OS）之间的**文件桥**：共
 | POST | `/apa-bridge/progress` | `{name, status, note?}` 更新插件进度 |
 | POST | `/apa-bridge/ack` | `{ids:[...]}` 标记已读 |
 | GET | `/apa-bridge/presence` | 双方心跳 |
+| POST | `/apa-bridge/wake` | `{sessionId?, text?, mode?, dryRun?}` 把未读 Apa 消息投递给目标会话（无需用户发消息）；默认开，可用 `DSH_APA_BRIDGE_WAKE=0` 显式关闭；投递成功才 ack，`dryRun=true` 只回报不发送 |
 
 跨源 403；写路由非 POST 405；请求体上限 64 KB。
 
